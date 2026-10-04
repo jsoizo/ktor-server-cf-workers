@@ -1,50 +1,52 @@
-# Workers / Kotlin Native 実験仕様（方針見直し中）
+# Cloudflare Workers 向け Ktor エンジンの実験仕様
 
-## 最新の制約
+2026-10-05。ユーザー指定により、Kotlin/Native を先に検討し、Workers 単体で実行できない場合は Kotlin/Wasm を採用する。Containers は使わない。初期コミットの Kotlin/JS 案は撤回した。
 
-ユーザーの指定により Kotlin/Native を必須とする。以下の Kotlin/JS 案は撤回し、実装しない。
+## 実行方式
 
-Workers は V8 isolate 上の実行環境であり、Linux の実行ファイルを起動するホストではない。Kotlin/Native の公式ターゲットにも Workers 向けのターゲットはない。Wasm を扱えることは Kotlin/Native バイナリを実行できることを意味しない。
+Workers は V8 isolate で動き、Kotlin/Native が生成する Linux / macOS 向け実行ファイルを起動する API は公開されていない。Kotlin/Native の公式ターゲットにも Workers は含まれない。ApplicationEngine を自作しても、バイナリを実行する経路は増えないため、Native 方式の実装は見送る。
 
-Native を維持する代案は、Cloudflare Containers 内で Linux 向け Native バイナリとして Ktor CIO サーバを起動し、Worker から転送する構成。この場合、アプリケーションは Workers isolate 内ではなく Container 内で動く。ユーザーにこの範囲の変更を確認中。回答前に Containers 前提の実装は行わない。
+代わりに Kotlin `wasmJs` を使う。Ktor 3.6.0 の server-core は wasmJs を公開している。アプリ、ルーティング、カスタムエンジンは Wasm にコンパイルし、Workers の Request / Response / ExecutionContext には Kotlin/Wasm の JS interop で接続する。Kotlin/JS ターゲット、Node HTTP サーバ、JVM、Containers は使わない。Node は Wasm のユニットテスト実行にだけ使う。
 
-参考:
-- https://kotlinlang.org/docs/native-target-support.html
-- https://developers.cloudflare.com/workers/reference/how-workers-works/
-- https://developers.cloudflare.com/containers/
-- https://developers.cloudflare.com/containers/get-started/
+Workers ではバイト列からの Wasm コンパイルを実行時に行えない。ビルド時に Kotlin の生成ローダーを Workers 用に変換し、静的 import した WebAssembly.Module を `WebAssembly.instantiate(module, imports)` に渡す。コンパイラの生成物の形が想定と異なる場合はビルドを失敗させる。Node / browser 用のローダーをそのままデプロイしない。
 
-## 撤回した初期案
+## ライブラリ API
 
-2026-10-05 時点。Lambda 実装の「受信イベントごとに Ktor パイプラインを実行する」構造を採用する。Workers はプロセス起動型の環境ではないため、Kotlin/Native の ELF バイナリを配置する方式は採用しない。「ネイティブな HTTP」は Workers の Request / Response を直接扱う意味で実現する。
+- `CloudflareWorkers`: Ktor の ApplicationEngineFactory。
+- `WorkersApplicationEngine.handle(request)`: HTTP モデルを受け取り、Ktor を一度実行してモデルを返す suspend 関数。Lambda 版の BaseApplicationEngine / BaseApplicationCall / Request / Response の構造を参考にする。
+- `WorkersApplicationEngine.fetch(request, env, ctx)`: Runtime APIs のオブジェクトを受け取り、Promise<Response> を返す Wasm 専用アダプター。
+- `call.workers`: その呼び出しの Request、env、ctx にアクセスする。`waitUntil` と `passThroughOnException` を明示的に呼べる。CF binding 全種類の型付きラッパーは作らない。
+- サーバの Application は isolate 内で再利用する。現在の Request / env / ctx をグローバル変数に置かない。初回 fetch の中でサーバを初期化し、グローバル初期化中の I/O を避ける。
 
-Ktor 3.6.0 の Maven メタデータには JS と wasmJs の server-core が存在する。最初の実装は Kotlin/JS の ES modules とし、JVM、Node HTTP サーバ、待ち受けソケットを使わず Workers の fetch ハンドラから呼び出す。wasmJs は別途、生成されるローダーと静的 Wasm import の統合を確認する必要があるため、この実験では未実装とする。
+## HTTP の扱い
 
-## API と動作
+- URL の percent-encoded path と query を保持する。query / Cookie は Ktor の標準 API で読める。
+- 本文は bytes で扱い、base64 や JSON イベントへの変換を挟まない。
+- Request body は ReadableStream を読み、実測で既定 1 MiB に制限する。Content-Length だけには頼らない。超過時は 413。
+- Response body はバッファリングし、既定 8 MiB に制限する。ByteArrayContent / ReadChannelContent / WriteChannelContent / NoContent を扱う。channel writer と reader は並行に動かし、大きな本文で詰まらないようにする。
+- Header は名前の大小文字を区別しない。Set-Cookie は複数の値を保持して Response Headers に append する。
+- HEAD と 204 / 205 / 304 は本文を返さない。HTTP の hop-by-hop header は Workers に渡さない。
+- 接続情報は URL と CF-Connecting-IP から取得する。元のクライアントの HTTP バージョン・ポートは不明として扱う。X-Forwarded-* を無条件には信頼しない。
+- 404 とアプリ例外は Ktor の標準エンジンパイプラインで処理する。開発モードのスタックトレースページは無効化する。commit 後の本文生成失敗は例外として呼び出し元へ返す。
+- call.launch の子処理はレスポンス完成時にキャンセルする。背景処理は独立した Promise を作って waitUntil に登録する。自動で waitUntil に移すことはしない。
 
-- `CloudflareWorkers` は Ktor の ApplicationEngineFactory。既存の routing / receive / respond / プラグインを使う。
-- `WorkersApplicationEngine.fetch(request, env, ctx)` は Promise<Response> を返す。
-- Application は isolate 内で再利用し、リクエスト・レスポンス・env・ctx は呼び出しごとに保持する。グローバルに現在の呼び出しを置かない。
-- `call.workers` から生の Request、env、ctx にアクセスできる。背景処理は明示的に ctx.waitUntil に登録する。
-- Request body はバイナリとして読み込む。上限は既定 1 MiB。Content-Length だけには頼らずストリームを数えて超過時に 413 を返す。
-- Response body はメモリに集める。テキスト・バイナリ・ReadChannelContent・WriteChannelContent に対応する。真のストリーミング、WebSocket、SSE は対象外。
-- URL のパス・クエリを保ち、ヘッダーは Ktor Headers に変換する。レスポンスの Set-Cookie は append して複数保持する。
-- HEAD および 204 / 205 / 304 のレスポンスは null body にする。
-- 通常のアプリ例外は Ktor の例外処理に任せる。commit 後の失敗は Promise の reject とし、切れた本文を正常なレスポンスとして返さない。
-- call.launch の子処理はレスポンス完成後にキャンセルする。waitUntil 用 Promise はこのスコープから独立して作ること。
+## 検証と完了条件
 
-## 検証
+ライブラリとサンプルの wasmJs コンパイル、Wasm 上のユニットテスト、Workers 用のローダー変換を確認する。テストは HTTP の入出力、バイナリ、Cookie、HEAD、404 / 500、channel、本文上限、呼び出しの分離とキャンセルを対象とする。Wrangler やクラウド上で動くことは今回の完了条件に含めず、確認できた範囲を明記する。公開・デプロイは行わない。作業の区切りごとにコミットする。
 
-Gradle でライブラリとサンプルをコンパイルする。Wrangler / workerd のローカル実行で GET、POST バイナリ、404、500、HEAD、Cookie、並行呼び出しを確認する。クラウドへのデプロイと npm / Maven 公開は実施しない。
+## 対象外と制約
+
+WebSocket / ProtocolUpgrade、SSE、レスポンスの真のストリーミング、Durable Objects の RPC サーバ、Node 互換モードは対象外。本文上限は isolate 全体の 128 MB を保証するものではない。複数同時呼び出し、Wasm と JS 間のコピー、アプリ独自のメモリ使用量は別途考慮が必要。Kotlin/Wasm の WasmGC・例外処理と Workers の互換性、配布サイズ、起動時間は実環境での追加確認事項とする。
 
 ## 根拠
 
-- https://developers.cloudflare.com/workers/runtime-apis/handlers/fetch/ : Module Worker は fetch から Response を返す。
-- https://developers.cloudflare.com/workers/runtime-apis/webassembly/ : Wasm は利用可能だがスレッドは使えず、WASI は実験的。
-- https://developers.cloudflare.com/workers/platform/limits/ : isolate メモリは 128 MB。本文を無制限に集める実装は避ける。
-- https://kotlinlang.org/docs/wasm-configuration.html : wasmJs は WasmGC と例外処理のランタイム対応が必要。
-- https://repo.maven.apache.org/maven2/io/ktor/ktor-server-core/3.6.0/ktor-server-core-3.6.0.module
-
-## 制約
-
-コンセプト実装であり、本番向けのメモリ管理、リクエスト切断通知、CF 固有 binding の型付きラッパー、デプロイ検証は含めない。受信上限だけでは複数同時リクエストや大きなレスポンスの合計メモリ使用量は制限できない。
+- [Runtime APIs](https://developers.cloudflare.com/workers/runtime-apis/): Request / Response / Streams と Wasm 連携。
+- [Fetch handler](https://developers.cloudflare.com/workers/runtime-apis/handlers/fetch/): Module Worker の入口と env / ctx。
+- [Wasm](https://developers.cloudflare.com/workers/runtime-apis/webassembly/): 事前コンパイルしたモジュールのみ、スレッドなし、WASI は実験的。
+- [Wasm in JavaScript](https://developers.cloudflare.com/workers/runtime-apis/webassembly/javascript/): `.wasm` を静的 import して instantiate。
+- [Limits](https://developers.cloudflare.com/workers/platform/limits/): isolate メモリ上限。
+- [Kotlin/Native targets](https://kotlinlang.org/docs/native-target-support.html): Native が生成する実行ファイルの対象。
+- [Kotlin/Wasm configuration](https://kotlinlang.org/docs/wasm-configuration.html): WasmGC、例外処理、生成される ES module。
+- [Kotlin/Wasm JS interop](https://kotlinlang.org/docs/wasm-js-interop.html): external 宣言と JsAny。
+- [Ktor 3.6.0 metadata](https://repo.maven.apache.org/maven2/io/ktor/ktor-server-core/3.6.0/ktor-server-core-3.6.0.module): wasmJs の server-core。
+- 参照実装: `/Users/jun/Projects/jun/ktor-server-lambda`。
