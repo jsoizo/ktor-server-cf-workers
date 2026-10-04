@@ -1,6 +1,20 @@
-# Workers HTTP エンジンの実験仕様
+# Workers / Kotlin Native 実験仕様（方針見直し中）
 
-## 判断
+## 最新の制約
+
+ユーザーの指定により Kotlin/Native を必須とする。以下の Kotlin/JS 案は撤回し、実装しない。
+
+Workers は V8 isolate 上の実行環境であり、Linux の実行ファイルを起動するホストではない。Kotlin/Native の公式ターゲットにも Workers 向けのターゲットはない。Wasm を扱えることは Kotlin/Native バイナリを実行できることを意味しない。
+
+Native を維持する代案は、Cloudflare Containers 内で Linux 向け Native バイナリとして Ktor CIO サーバを起動し、Worker から転送する構成。この場合、アプリケーションは Workers isolate 内ではなく Container 内で動く。ユーザーにこの範囲の変更を確認中。回答前に Containers 前提の実装は行わない。
+
+参考:
+- https://kotlinlang.org/docs/native-target-support.html
+- https://developers.cloudflare.com/workers/reference/how-workers-works/
+- https://developers.cloudflare.com/containers/
+- https://developers.cloudflare.com/containers/get-started/
+
+## 撤回した初期案
 
 2026-10-05 時点。Lambda 実装の「受信イベントごとに Ktor パイプラインを実行する」構造を採用する。Workers はプロセス起動型の環境ではないため、Kotlin/Native の ELF バイナリを配置する方式は採用しない。「ネイティブな HTTP」は Workers の Request / Response を直接扱う意味で実現する。
 
