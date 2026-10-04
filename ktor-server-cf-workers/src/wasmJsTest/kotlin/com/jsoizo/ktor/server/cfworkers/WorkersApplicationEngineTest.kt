@@ -4,8 +4,6 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.server.application.Application
-import io.ktor.server.engine.EmbeddedServer
-import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveText
@@ -38,16 +36,16 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class WorkersApplicationEngineTest {
-    private var server: EmbeddedServer<WorkersApplicationEngine, WorkersApplicationEngine.Configuration>? = null
+    private var server: WorkersServer? = null
 
     @AfterTest
-    fun tearDown() { server?.stop() }
+    fun tearDown() = runTest { server?.stop() }
 
     private suspend fun start(
         configure: WorkersApplicationEngine.Configuration.() -> Unit = {},
         module: Application.() -> Unit,
-    ): WorkersApplicationEngine = embeddedServer(CloudflareWorkers, configure = configure, module = module)
-        .also { server = it; it.startSuspend(wait = false) }.engine
+    ): WorkersApplicationEngine = workersServer(configure = configure, module = module)
+        .also { server = it }.engine
 
     @Test
     fun routesEncodedPathQueryHeadersCookiesAndBody() = runTest {

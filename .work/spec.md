@@ -6,17 +6,20 @@
 
 Workers は V8 isolate で動き、Kotlin/Native が生成する Linux / macOS 向け実行ファイルを起動する API は公開されていない。Kotlin/Native の公式ターゲットにも Workers は含まれない。ApplicationEngine を自作しても、バイナリを実行する経路は増えないため、Native 方式の実装は見送る。
 
-代わりに Kotlin `wasmJs` を使う。Ktor 3.6.0 の server-core は wasmJs を公開している。アプリ、ルーティング、カスタムエンジンは Wasm にコンパイルし、Workers の Request / Response / ExecutionContext には Kotlin/Wasm の JS interop で接続する。Kotlin/JS ターゲット、Node HTTP サーバ、JVM、Containers は使わない。Node は Wasm のユニットテスト実行にだけ使う。
+代わりに Kotlin `wasmJs` を使う。Ktor 3.6.0 の server-core は wasmJs を公開している。アプリ、ルーティング、カスタムエンジンは Wasm にコンパイルし、Workers の Request / Response / ExecutionContext には Kotlin/Wasm の JS interop で接続する。Kotlin/JS ターゲット、Node HTTP サーバ、JVM、Containers は使わない。Node はビルドツールとローカルテストの実行に使う。デプロイした Worker は Node 互換モードを使わない。
 
 Workers ではバイト列からの Wasm コンパイルを実行時に行えない。ビルド時に Kotlin の生成ローダーを Workers 用に変換し、静的 import した WebAssembly.Module を `WebAssembly.instantiate(module, imports)` に渡す。コンパイラの生成物の形が想定と異なる場合はビルドを失敗させる。Node / browser 用のローダーをそのままデプロイしない。
 
 ## ライブラリ API
 
+- `workersServer(config, configure, module)`: ファイルからの設定読み込みや Node の終了フックを使わず、Application を起動する。Ktor のライフサイクルイベントを通知する。
 - `CloudflareWorkers`: Ktor の ApplicationEngineFactory。
 - `WorkersApplicationEngine.handle(request)`: HTTP モデルを受け取り、Ktor を一度実行してモデルを返す suspend 関数。Lambda 版の BaseApplicationEngine / BaseApplicationCall / Request / Response の構造を参考にする。
 - `WorkersApplicationEngine.fetch(request, env, ctx)`: Runtime APIs のオブジェクトを受け取り、Promise<Response> を返す Wasm 専用アダプター。
 - `call.workers`: その呼び出しの Request、env、ctx にアクセスする。`waitUntil` と `passThroughOnException` を明示的に呼べる。CF binding 全種類の型付きラッパーは作らない。
 - サーバの Application は isolate 内で再利用する。現在の Request / env / ctx をグローバル変数に置かない。初回 fetch の中でサーバを初期化し、グローバル初期化中の I/O を避ける。
+
+起動と fetch の Promise は `Dispatchers.Unconfined` で開始する。Workers では共有 `Dispatchers.Default` が複数リクエストの処理をまとめて進めると、最後のリクエストが応答不能としてキャンセルされた。Miniflare の並行リクエストで再発を確認する。アプリが明示的に Default へ切り替える場合の動作は保証しない。
 
 ## HTTP の扱い
 
@@ -32,7 +35,7 @@ Workers ではバイト列からの Wasm コンパイルを実行時に行えな
 
 ## 検証と完了条件
 
-ライブラリとサンプルの wasmJs コンパイル、Wasm 上のユニットテスト、Workers 用のローダー変換を確認する。テストは HTTP の入出力、バイナリ、Cookie、HEAD、404 / 500、channel、本文上限、呼び出しの分離とキャンセルを対象とする。Wrangler やクラウド上で動くことは今回の完了条件に含めず、確認できた範囲を明記する。公開・デプロイは行わない。作業の区切りごとにコミットする。
+ライブラリとサンプルの wasmJs コンパイル、Wasm 上のユニットテスト、Workers 用のローダー変換を確認する。テストは HTTP の入出力、バイナリ、Cookie、HEAD、404 / 500、channel、本文上限、呼び出しの分離とキャンセルを対象とする。追加指示により、Miniflare / workerd で生成物を実行し、成功したら cf CLI で実際の Cloudflare にデプロイして HTTP を確認する。リソースの構成は `samples/hello/cloudflare.config.ts` に残す。既存の同名 Worker を上書きしない。作業の区切りごとにコミットする。
 
 ## 対象外と制約
 

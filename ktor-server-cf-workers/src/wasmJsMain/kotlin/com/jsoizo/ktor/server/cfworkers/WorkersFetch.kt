@@ -9,12 +9,15 @@ import kotlinx.coroutines.promise
 import kotlin.js.JsAny
 import kotlin.js.Promise
 
-/** Adapt a Runtime API Request to Ktor and return a Runtime API Response. */
+/**
+ * Adapt a Runtime API Request to Ktor and return a Runtime API Response.
+ * Unconfined avoids batching independent Workers request contexts on the shared default dispatcher.
+ */
 public fun WorkersApplicationEngine.fetch(
     request: JsAny,
     env: JsAny,
     ctx: JsAny,
-): Promise<JsAny> = CoroutineScope(Dispatchers.Default).promise {
+): Promise<JsAny> = CoroutineScope(Dispatchers.Unconfined).promise {
     val buffered = readRequestBody(request, requestBodyLimit).await()
     if (buffered.tooLarge) {
         encodeResponse(payloadTooLarge(), requestMethod(request) == "HEAD")
