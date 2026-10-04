@@ -1,0 +1,19 @@
+{
+  "name": "ktor-server-cf-workers-experiment",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "build": "./gradlew :hello:prepareWorker",
+    "test:wasm": "./gradlew :ktor-server-cf-workers:wasmJsNodeTest",
+    "test:loader": "node --test tools/prepare-worker.test.mjs",
+    "test:miniflare": "npm run build && node --test integration-test/miniflare.test.mjs",
+    "test": "npm run test:wasm && npm run test:loader && npm run test:miniflare",
+    "build:cloudflare": "npm --prefix samples/hello run build"
+  },
+  "devDependencies": {
+    "miniflare": "5.20260930.0-alpha"
+  }
+}

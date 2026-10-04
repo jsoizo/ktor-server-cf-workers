@@ -1,0 +1,14 @@
+{
+  "name": "ktor-workers-hello",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "cf build",
+    "dev": "cf dev",
+    "deploy": "cf deploy"
+  },
+  "devDependencies": {
+    "cf": "1.0.0-beta.12",
+    "wrangler": "4.147.0"
+  }
+}

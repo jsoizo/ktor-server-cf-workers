@@ -3,3 +3,8 @@
 **/build/
 node_modules/
 .wrangler/
+.cloudflare/
+.env
+.env.*
+.dev.vars
+*.cpuprofile
